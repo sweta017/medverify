@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 
+from app.image import read_image
 from app.main import allowed
 from app.verify import check
 
@@ -57,6 +58,25 @@ def reply(chat_id: int, text: str):
     telegram("sendMessage", {"chat_id": chat_id, "text": answer[:4000]})
 
 
+def reply_photo(chat_id: int, file_id: str):
+    try:
+        token = os.environ["TELEGRAM_TOKEN"]
+        info = httpx.get(f"https://api.telegram.org/bot{token}/getFile",
+                         params={"file_id": file_id}, timeout=30).json()
+        picture = httpx.get(f"https://api.telegram.org/file/bot{token}/"
+                            f"{info['result']['file_path']}", timeout=60)
+        picture.raise_for_status()
+        text = read_image(picture.content)
+    except Exception as error:
+        logging.error("Image failed: %s", type(error).__name__)
+        text = ""
+    if text:
+        reply(chat_id, text.lstrip("/"))
+    else:
+        telegram("sendMessage", {"chat_id": chat_id, "text":
+                 "I couldn't read a health claim in that picture. Try a clearer screenshot."})
+
+
 @app.post("/telegram")
 async def receive(request: Request, tasks: BackgroundTasks):
     secret = os.getenv("TELEGRAM_SECRET", "")
@@ -67,6 +87,9 @@ async def receive(request: Request, tasks: BackgroundTasks):
     message = update.get("message")
     if message and update.get("update_id") not in seen:
         seen.append(update.get("update_id"))
+        if message.get("photo") and allowed(f"photo{message['chat']['id']}"):
+            tasks.add_task(reply_photo, message["chat"]["id"], message["photo"][-1]["file_id"])
+            return {"ok": True}
         tasks.add_task(reply, message["chat"]["id"],
                        message.get("text") or message.get("caption") or "")
     return {"ok": True}
